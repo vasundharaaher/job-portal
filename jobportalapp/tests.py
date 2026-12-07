@@ -1,11 +1,16 @@
 import io
+import tempfile
+from smtplib import SMTPException
+from unittest.mock import patch
+
 from django.contrib.auth.hashers import check_password
+from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from .models import UserMaster, Candidate, Company, JobDetails, ApplyList
+from .models import UserMaster, Candidate, Company, JobDetails, ApplyList, SavedJob
 
 
 class JobPortalAPITests(TestCase):
@@ -22,6 +27,7 @@ class JobPortalAPITests(TestCase):
         )
         self.company = Company.objects.create(
             user_id=self.company_user,
+            is_approved=True,
             firstname='Alice',
             lastname='Smith',
             company_name='TechCorp',
@@ -81,6 +87,43 @@ class JobPortalAPITests(TestCase):
         # Ensure password is not stored in plaintext
         self.assertNotEqual(user.password, 'StrongPassword123!')
         self.assertTrue(check_password('StrongPassword123!', user.password))
+        self.assertNotIn('otp_dev_only', res.data)
+        self.assertEqual(mail.outbox[-1].to, ['david@example.com'])
+        self.assertIn(str(user.otp), mail.outbox[-1].body)
+
+    @patch('jobportalapp.views.send_mail', side_effect=SMTPException('SMTP unavailable'))
+    def test_registration_rolls_back_if_verification_email_fails(self, send_mail_mock):
+        response = self.client.post('/api/auth/register/', {
+            'fname': 'Sam',
+            'lname': 'Taylor',
+            'email': 'sam@example.com',
+            'password': 'StrongPassword123!',
+            'cpassword': 'StrongPassword123!',
+            'role': 'Candidate',
+        }, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertFalse(UserMaster.objects.filter(email='sam@example.com').exists())
+        send_mail_mock.assert_called_once()
+
+    def test_unverified_user_cannot_log_in(self):
+        from django.contrib.auth.hashers import make_password
+        user = UserMaster.objects.create(
+            email='unverified@example.com',
+            role='Candidate',
+            otp=123456,
+            password=make_password('CandidatePass123!'),
+        )
+        Candidate.objects.create(user_id=user, firstname='A', lastname='B')
+
+        response = self.client.post('/api/auth/login/', {
+            'email': user.email,
+            'password': 'CandidatePass123!',
+            'role': 'Candidate',
+        }, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertNotIn('tokens', response.data)
 
     def test_company_profile_is_available_through_self_route(self):
         from .authentication import get_tokens_for_user
@@ -134,6 +177,56 @@ class JobPortalAPITests(TestCase):
         user.refresh_from_db()
         self.assertTrue(user.is_verified)
 
+    def test_otp_verification_uses_otp_to_resolve_duplicate_emails(self):
+        first_user = UserMaster.objects.create(
+            email='duplicate@example.com',
+            role='Candidate',
+            otp=111111,
+            password='first-hash',
+        )
+        second_user = UserMaster.objects.create(
+            email='duplicate@example.com',
+            role='Company',
+            otp=222222,
+            password='second-hash',
+        )
+
+        response = self.client.post(
+            '/api/auth/otp-verify/',
+            {'email': 'duplicate@example.com', 'otp': 222222},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['user_id'], second_user.id)
+        first_user.refresh_from_db()
+        second_user.refresh_from_db()
+        self.assertFalse(first_user.is_verified)
+        self.assertTrue(second_user.is_verified)
+
+    def test_otp_verification_reports_ambiguous_duplicate_credentials(self):
+        UserMaster.objects.create(
+            email='duplicate@example.com',
+            role='Candidate',
+            otp=111111,
+            password='first-hash',
+        )
+        UserMaster.objects.create(
+            email='duplicate@example.com',
+            role='Company',
+            otp=111111,
+            password='second-hash',
+        )
+
+        response = self.client.post(
+            '/api/auth/otp-verify/',
+            {'email': 'duplicate@example.com', 'otp': 111111},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertNotIn('tokens', response.data)
+
     def test_login_returns_jwt_tokens(self):
         from django.contrib.auth.hashers import make_password
         self.candidate_user.password = make_password('CandidatePass123!')
@@ -149,6 +242,52 @@ class JobPortalAPITests(TestCase):
         self.assertIn('tokens', res.data)
         self.assertIn('access', res.data['tokens'])
         self.assertEqual(res.data['role'], 'Candidate')
+
+    def test_login_uses_role_and_password_to_resolve_duplicate_emails(self):
+        from django.contrib.auth.hashers import make_password
+        candidate_user = UserMaster.objects.create(
+            email='duplicate@example.com',
+            role='Candidate',
+            otp=111111,
+            password=make_password('CandidatePass123!'),
+            is_verified=True,
+        )
+        UserMaster.objects.create(
+            email='duplicate@example.com',
+            role='Company',
+            otp=222222,
+            password=make_password('CompanyPass123!'),
+            is_verified=True,
+        )
+
+        response = self.client.post('/api/auth/login/', {
+            'email': 'duplicate@example.com',
+            'password': 'CandidatePass123!',
+            'role': 'Candidate',
+        }, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['user_id'], candidate_user.id)
+
+    def test_login_reports_ambiguous_duplicate_credentials(self):
+        from django.contrib.auth.hashers import make_password
+        for _ in range(2):
+            UserMaster.objects.create(
+                email='duplicate@example.com',
+                role='Candidate',
+                otp=111111,
+                password=make_password('CandidatePass123!'),
+                is_verified=True,
+            )
+
+        response = self.client.post('/api/auth/login/', {
+            'email': 'duplicate@example.com',
+            'password': 'CandidatePass123!',
+            'role': 'Candidate',
+        }, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertNotIn('tokens', response.data)
 
     # ── Job Search & Filtering Tests ──────────────────────────────────────────
 
@@ -209,6 +348,145 @@ class JobPortalAPITests(TestCase):
         self.assertEqual(res.status_code, status.HTTP_201_CREATED)
         self.assertEqual(JobDetails.objects.filter(jobname='DevOps Engineer').count(), 1)
 
+    def test_company_cannot_post_job_until_profile_is_approved(self):
+        from .authentication import get_tokens_for_user
+        self.company.is_approved = False
+        self.company.save(update_fields=['is_approved'])
+        tokens = get_tokens_for_user(self.company_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
+
+        response = self.client.post('/api/company/jobs/post/', {}, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertIn('approved', response.data['message'])
+
+    def test_company_profile_update_resets_admin_approval(self):
+        from .authentication import get_tokens_for_user
+        tokens = get_tokens_for_user(self.company_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
+
+        response = self.client.patch(
+            '/api/company/profile/update/',
+            {'company_name': 'Updated TechCorp', 'is_approved': True},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(response.data['profile']['is_approved'])
+        self.company.refresh_from_db()
+        self.assertFalse(self.company.is_approved)
+
+    def test_company_can_edit_and_close_own_job(self):
+        from .authentication import get_tokens_for_user
+        tokens = get_tokens_for_user(self.company_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
+
+        detail_url = f'/api/company/jobs/{self.job.pk}/'
+        response = self.client.patch(
+            detail_url,
+            {'jobname': 'Updated job title', 'is_open': False},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.jobname, 'Updated job title')
+        self.assertTrue(self.job.is_open)
+        self.assertEqual(self.client.get(detail_url).status_code, status.HTTP_200_OK)
+
+        close_response = self.client.post(f'/api/company/jobs/{self.job.pk}/close/')
+        self.assertEqual(close_response.status_code, status.HTTP_200_OK)
+        self.job.refresh_from_db()
+        self.assertFalse(self.job.is_open)
+
+    def test_company_cannot_edit_another_companys_job(self):
+        from .authentication import get_tokens_for_user
+        other_user = UserMaster.objects.create(
+            email='other-company@example.com',
+            role='Company',
+            otp=123456,
+            password='hashed_dummy_password',
+            is_verified=True,
+        )
+        Company.objects.create(
+            user_id=other_user,
+            firstname='Other',
+            lastname='Company',
+            company_name='Other Co',
+            is_approved=True,
+        )
+        tokens = get_tokens_for_user(other_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
+
+        response = self.client.patch(
+            f'/api/company/jobs/{self.job.pk}/',
+            {'jobname': 'Unauthorized edit'},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.jobname, 'Senior Python Developer')
+
+    def test_closed_jobs_are_hidden_and_cannot_be_applied_to(self):
+        from .authentication import get_tokens_for_user
+        self.job.is_open = False
+        self.job.save(update_fields=['is_open'])
+
+        response = self.client.get('/api/jobs/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['count'], 0)
+        self.assertEqual(
+            self.client.get(f'/api/jobs/{self.job.pk}/').status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+        tokens = get_tokens_for_user(self.candidate_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
+        apply_response = self.client.post(
+            f'/api/jobs/{self.job.pk}/apply/',
+            {},
+            format='multipart',
+        )
+        self.assertEqual(apply_response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_company_can_update_application_status_without_email_notification(self):
+        from .authentication import get_tokens_for_user
+        application = ApplyList.objects.create(
+            candidate=self.candidate,
+            job=self.job,
+            education='BSc',
+            website='https://candidate.example.com',
+            gender='Other',
+            resume='resume.pdf',
+        )
+        tokens = get_tokens_for_user(self.company_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
+
+        response = self.client.patch(
+            f'/api/company/applications/{application.pk}/status/',
+            {'status': 'Shortlisted'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['status'], 'Shortlisted')
+        self.assertEqual(len(mail.outbox), 0)
+        application.refresh_from_db()
+        self.assertEqual(application.status, 'Shortlisted')
+
+        invalid_response = self.client.patch(
+            f'/api/company/applications/{application.pk}/status/',
+            {'status': 'NotAStatus'},
+            format='json',
+        )
+        self.assertEqual(invalid_response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {get_tokens_for_user(self.candidate_user)['access']}"
+        )
+        applied_jobs = self.client.get('/api/candidate/applied-jobs/')
+        self.assertEqual(applied_jobs.status_code, status.HTTP_200_OK)
+        self.assertEqual(applied_jobs.data['results'][0]['status'], 'Shortlisted')
+
     # ── Job Application Flow ──────────────────────────────────────────────────
 
     def test_public_job_endpoints_allow_browsing_without_login(self):
@@ -227,32 +505,94 @@ class JobPortalAPITests(TestCase):
         response = self.client.post(f'/api/jobs/{self.job.id}/apply/', {}, format='multipart')
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
-    def test_candidate_apply_job_with_file_validation(self):
+    def test_candidate_applies_with_message_and_profile_details(self):
         from .authentication import get_tokens_for_user
+        self.candidate.highesedu = 'Master of CS'
+        self.candidate.website = 'https://bob.dev'
+        self.candidate.gender = 'Male'
+        self.candidate.experience = '4 years'
+        self.candidate.min_salary = 130000
+        self.candidate.shift = 'Night'
+        self.candidate.save()
+
         tokens = get_tokens_for_user(self.candidate_user)
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
 
-        # Upload a dummy PDF resume
-        fake_resume = SimpleUploadedFile(
-            name='my_resume.pdf',
-            content=b'%PDF-1.4 Fake PDF Content',
-            content_type='application/pdf'
-        )
+        with tempfile.TemporaryDirectory() as media_root:
+            with self.settings(MEDIA_ROOT=media_root):
+                profile_resume = SimpleUploadedFile(
+                    name='candidate_resume.pdf',
+                    content=b'%PDF-1.4 Candidate profile resume',
+                    content_type='application/pdf',
+                )
+                profile_response = self.client.patch(
+                    '/api/candidate/profile/update/',
+                    {'resume': profile_resume},
+                    format='multipart',
+                )
+                self.assertEqual(profile_response.status_code, status.HTTP_200_OK)
+                self.candidate.refresh_from_db()
+                saved_resume_name = self.candidate.resume.name
 
-        apply_data = {
-            'education': 'Master of CS',
-            'website': 'https://bob.dev',
-            'gender': 'Male',
-            'experience': 4,
-            'expectations': 130000,
-            'shift': 'Day',
-            'resume': fake_resume,
-        }
-        res = self.client.post(f'/api/jobs/{self.job.id}/apply/', apply_data, format='multipart')
+        apply_data = {'message': 'I am excited to apply for this role.'}
+        missing_message = self.client.post(
+            f'/api/jobs/{self.job.id}/apply/', {}, format='json'
+        )
+        self.assertEqual(missing_message.status_code, status.HTTP_400_BAD_REQUEST)
+
+        res = self.client.post(f'/api/jobs/{self.job.id}/apply/', apply_data, format='json')
         self.assertEqual(res.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(ApplyList.objects.filter(job=self.job, candidate=self.candidate).count(), 1)
+        application = ApplyList.objects.get(job=self.job, candidate=self.candidate)
+        self.assertEqual(application.message, apply_data['message'])
+        self.assertEqual(application.education, self.candidate.highesedu)
+        self.assertEqual(application.website, self.candidate.website)
+        self.assertEqual(application.gender, self.candidate.gender)
+        self.assertEqual(application.experience, self.candidate.experience)
+        self.assertEqual(application.expectations, self.candidate.min_salary)
+        self.assertEqual(application.shift, self.candidate.shift)
+        self.assertEqual(application.resume.name, saved_resume_name)
 
         # Applying again should be rejected (prevent duplicate applications)
-        fake_resume.seek(0)
-        res_dup = self.client.post(f'/api/jobs/{self.job.id}/apply/', apply_data, format='multipart')
+        res_dup = self.client.post(f'/api/jobs/{self.job.id}/apply/', apply_data, format='json')
         self.assertEqual(res_dup.status_code, status.HTTP_400_BAD_REQUEST)
+
+        company_tokens = get_tokens_for_user(self.company_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {company_tokens['access']}")
+        applicants = self.client.get('/api/company/applicants/')
+        self.assertEqual(applicants.status_code, status.HTTP_200_OK)
+        self.assertEqual(applicants.data['results'][0]['message'], apply_data['message'])
+        self.assertEqual(applicants.data['results'][0]['candidate_name'], 'Bob Johnson')
+        self.assertEqual(applicants.data['results'][0]['candidate_email'], self.candidate_user.email)
+
+    def test_candidate_can_add_list_and_remove_saved_job(self):
+        from .authentication import get_tokens_for_user
+
+        tokens = get_tokens_for_user(self.candidate_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
+
+        add_response = self.client.post(
+            f'/api/savedjob/{self.job.id}/add/',
+            {},
+            format='json',
+        )
+        self.assertEqual(add_response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(add_response.data['saved_job']['job_id'], self.job.id)
+        saved_job_id = add_response.data['saved_job']['id']
+        self.assertTrue(
+            SavedJob.objects.filter(
+                pk=saved_job_id,
+                candidate=self.candidate,
+                job=self.job,
+            ).exists()
+        )
+
+        list_response = self.client.get('/api/candidate/savedjob/')
+        self.assertEqual(list_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(list_response.data['results'][0]['id'], saved_job_id)
+        self.assertEqual(list_response.data['results'][0]['job_name'], self.job.jobname)
+
+        remove_response = self.client.delete(
+            f'/api/savedjob/{saved_job_id}/remove/'
+        )
+        self.assertEqual(remove_response.status_code, status.HTTP_200_OK)
+        self.assertFalse(SavedJob.objects.filter(pk=saved_job_id).exists())

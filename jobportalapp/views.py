@@ -1,7 +1,11 @@
-from random import randint
+import logging
+import secrets
+from smtplib import SMTPException
 
 from django.conf import settings
 from django.contrib.auth.hashers import make_password, check_password
+from django.core.mail import send_mail
+from django.db import transaction
 from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 
@@ -20,16 +24,21 @@ from .authentication import (
     IsAdminRoleUser,
 )
 from .models import (
-    UserMaster, Candidate, Company,
+    SavedJob, UserMaster, Candidate, Company,
     JobDetails, ApplyList, ContactMessage, Bookmark,
 )
+from .notifications import send_company_approval_email
 from .pagination import StandardResultsPagination
 from .serializers import (
     RegisterSerializer, LoginSerializer, OTPVerifySerializer,
     CandidateSerializer, CompanySerializer,
     JobDetailsSerializer, ApplyListSerializer, ApplyJobSerializer,
+    ApplicationStatusSerializer,
     ContactMessageSerializer, BookmarkSerializer, UserMasterSerializer,
+    SavedJobSerializer,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _filter_jobs(queryset, query_params):
@@ -91,26 +100,45 @@ def RegisterUser(request):
                         status=status.HTTP_400_BAD_REQUEST)
 
     data = serializer.validated_data
-    otp  = randint(100000, 999999)
+    otp = secrets.randbelow(900000) + 100000
 
-    user = UserMaster.objects.create(
-        role=data['role'],
-        otp=otp,
-        email=data['email'],
-        password=make_password(data['password']),
-    )
+    try:
+        with transaction.atomic():
+            user = UserMaster.objects.create(
+                role=data['role'],
+                otp=otp,
+                email=data['email'],
+                password=make_password(data['password']),
+            )
 
-    if data['role'] == 'Candidate':
-        Candidate.objects.create(
-            user_id=user,
-            firstname=data['fname'],
-            lastname=data['lname'],
-        )
-    else:
-        Company.objects.create(
-            user_id=user,
-            firstname=data['fname'],
-            lastname=data['lname'],
+            if data['role'] == 'Candidate':
+                Candidate.objects.create(
+                    user_id=user,
+                    firstname=data['fname'],
+                    lastname=data['lname'],
+                )
+            else:
+                Company.objects.create(
+                    user_id=user,
+                    firstname=data['fname'],
+                    lastname=data['lname'],
+                )
+
+            send_mail(
+                subject='Your Job Portal verification code',
+                message=f'Your email verification code is {otp}.',
+                from_email=settings.DEFAULT_FROM_EMAIL,
+                recipient_list=[user.email],
+                fail_silently=False,
+            )
+    except (OSError, SMTPException):
+        logger.exception('Could not send verification email to %s', data['email'])
+        return Response(
+            {
+                'success': False,
+                'message': 'Could not send the verification email. Please try again later.',
+            },
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
         )
 
     response_data = {
@@ -119,9 +147,6 @@ def RegisterUser(request):
         'email': user.email,
         'user_id': user.id,
     }
-
-    if settings.DEBUG:
-        response_data['otp_dev_only'] = otp
 
     return Response(response_data, status=status.HTTP_201_CREATED)
 
@@ -136,16 +161,25 @@ def OtpVerify(request):
                         status=status.HTTP_400_BAD_REQUEST)
 
     data = serializer.validated_data
-    try:
-        user = UserMaster.objects.get(email=data['email'])
-    except UserMaster.DoesNotExist:
+    email_users = UserMaster.objects.filter(email=data['email'])
+    if not email_users.exists():
         return Response({'success': False, 'message': 'User not found.'},
                         status=status.HTTP_404_NOT_FOUND)
 
-    if user.otp != data['otp']:
+    matching_users = list(email_users.filter(otp=data['otp'])[:2])
+    if not matching_users:
         return Response({'success': False, 'message': 'Invalid OTP.'},
                         status=status.HTTP_400_BAD_REQUEST)
+    if len(matching_users) > 1:
+        return Response(
+            {
+                'success': False,
+                'message': 'This email and OTP match multiple accounts. Please contact support.',
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
 
+    user = matching_users[0]
     user.is_verified = True
     user.save()
 
@@ -171,25 +205,49 @@ def LoginUser(request):
                         status=status.HTTP_400_BAD_REQUEST)
 
     data = serializer.validated_data
-    try:
-        user = UserMaster.objects.get(email=data['email'])
-    except UserMaster.DoesNotExist:
+    email_users = list(UserMaster.objects.filter(email=data['email']))
+    if not email_users:
         return Response({'success': False, 'message': 'User does not exist.'},
                         status=status.HTTP_404_NOT_FOUND)
 
-    is_valid_password = check_password(data['password'], user.password)
-    if not is_valid_password and user.password == data['password']:
-        user.password = make_password(data['password'])
-        user.save()
-        is_valid_password = True
+    role_users = [user for user in email_users if user.role == data['role']]
+    if not role_users:
+        return Response(
+            {
+                'success': False,
+                'message': f'Role mismatch. User is registered as {email_users[0].role}.',
+            },
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
 
-    if not is_valid_password:
+    password_matches = [
+        user for user in role_users
+        if check_password(data['password'], user.password)
+        or user.password == data['password']
+    ]
+    if not password_matches:
         return Response({'success': False, 'message': 'Incorrect password.'},
                         status=status.HTTP_401_UNAUTHORIZED)
 
-    if user.role != data['role']:
-        return Response({'success': False, 'message': f'Role mismatch. User is registered as {user.role}.'},
-                        status=status.HTTP_401_UNAUTHORIZED)
+    if len(password_matches) > 1:
+        return Response(
+            {
+                'success': False,
+                'message': 'These credentials match multiple accounts. Please contact support.',
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    user = password_matches[0]
+    if user.password == data['password']:
+        user.password = make_password(data['password'])
+        user.save(update_fields=['password'])
+
+    if not user.is_verified:
+        return Response(
+            {'success': False, 'message': 'Please verify your email before logging in.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
 
     tokens = get_tokens_for_user(user)
 
@@ -262,7 +320,7 @@ def UpdateCandidateProfile(request, pk=None):
 @permission_classes([AllowAny])
 def CandidateJobList(request):
     """List available jobs with optional search and pagination."""
-    queryset = JobDetails.objects.all()
+    queryset = JobDetails.objects.filter(is_open=True)
     queryset = _filter_jobs(queryset, request.query_params)
 
     paginator = StandardResultsPagination()
@@ -273,11 +331,10 @@ def CandidateJobList(request):
 
 @api_view(['POST'])
 @permission_classes([IsCandidateUser])
-@parser_classes([MultiPartParser, FormParser])
 def ApplyJob(request, pk):
     """Apply for a job (pk = job id). Candidate identity is securely derived from JWT."""
     candidate = get_object_or_404(Candidate, user_id=request.user)
-    job       = get_object_or_404(JobDetails, pk=pk)
+    job       = get_object_or_404(JobDetails, pk=pk, is_open=True)
 
     if ApplyList.objects.filter(candidate=candidate, job=job).exists():
         return Response({'success': False, 'message': 'You have already applied for this job.'},
@@ -288,7 +345,18 @@ def ApplyJob(request, pk):
         return Response({'success': False, 'errors': serializer.errors},
                         status=status.HTTP_400_BAD_REQUEST)
 
-    serializer.save(candidate=candidate, job=job)
+    ApplyList.objects.create(
+        candidate=candidate,
+        job=job,
+        education=candidate.highesedu,
+        website=candidate.website,
+        gender=candidate.gender,
+        experience=candidate.experience,
+        expectations=candidate.min_salary,
+        shift=candidate.shift or 'Day',
+        resume=candidate.resume or None,
+        message=serializer.validated_data['message'],
+    )
     return Response({'success': True, 'message': 'Job applied successfully.'}, status=status.HTTP_201_CREATED)
 
 
@@ -333,8 +401,14 @@ def UpdateCompanyProfile(request):
         return Response({'success': False, 'errors': serializer.errors},
                         status=status.HTTP_400_BAD_REQUEST)
 
-    serializer.save()
-    return Response({'success': True, 'message': 'Company profile updated.', 'profile': serializer.data})
+    if serializer.validated_data:
+        serializer.save(is_approved=False)
+        message = 'Company profile updated and submitted for admin approval.'
+    else:
+        serializer.save()
+        message = 'Company profile updated.'
+
+    return Response({'success': True, 'message': message, 'profile': serializer.data})
 
 
 @api_view(['POST'])
@@ -343,6 +417,14 @@ def UpdateCompanyProfile(request):
 def PostJob(request):
     """Company posts a new job. Identity is securely derived from JWT."""
     company = get_object_or_404(Company, user_id=request.user)
+    if not company.is_approved:
+        return Response(
+            {
+                'success': False,
+                'message': 'Your company profile must be approved by an admin before you can post jobs.',
+            },
+            status=status.HTTP_403_FORBIDDEN,
+        )
 
     serializer = JobDetailsSerializer(data=request.data)
     if not serializer.is_valid():
@@ -372,7 +454,9 @@ def CompanyJobList(request, pk=None):
 def CompanyApplicantList(request, pk=None):
     """List all applicants for jobs posted by the authenticated company."""
     company      = get_object_or_404(Company, user_id=request.user)
-    applications = ApplyList.objects.filter(job__company_id=company).select_related('job', 'candidate').order_by('-id')
+    applications = ApplyList.objects.filter(job__company_id=company).select_related(
+        'job', 'candidate', 'candidate__user_id'
+    ).order_by('-id')
 
     paginator = StandardResultsPagination()
     page = paginator.paginate_queryset(applications, request)
@@ -440,6 +524,79 @@ def CompanyBookmarks(request, pk=None):
 
 
 # ─────────────────────────────────────────────
+#  SAVEDJOB BY CANDIDATE (Protected)
+# ─────────────────────────────────────────────
+
+@api_view(['POST'])
+@permission_classes([IsCandidateUser])
+def AddInSavedjob(request, job_id):
+    """Candidate saves job. Candidate identity is derived from JWT."""
+    candidate = get_object_or_404(Candidate, user_id=request.user)
+    job = get_object_or_404(JobDetails, pk=job_id)
+    saved_job, created = SavedJob.objects.get_or_create(candidate=candidate, job=job)
+    if not created:
+        return Response({'success' : False , 'message' : 'Job is alreay saved'}, status=status.HTTP_400_BAD_REQUEST)
+    
+    return Response({
+        'success': True,
+        'message': 'Job is successfully saved.',
+        'saved_job': SavedJobSerializer(saved_job).data,
+    }, status=status.HTTP_201_CREATED)
+
+@api_view(['DELETE'])
+@permission_classes([IsCandidateUser])
+def RemoveSavedJob(request, savedjob_id):
+    """Remove a Saved job owned by the authenticated Candidate."""
+    candidate  = get_object_or_404(Candidate, user_id=request.user)
+    savedjob = get_object_or_404(SavedJob, pk=savedjob_id, candidate=candidate)
+    savedjob.delete()
+    return Response({'success': True, 'message': 'Saved job removed successfully.'})
+
+
+@api_view(['GET'])
+@permission_classes([IsCandidateUser])
+def CandidateSavedJobs(request, pk=None):
+    """List all Jobs Saved by the authenticated candidate."""
+    candidate   = get_object_or_404(Candidate, user_id=request.user)
+    savedjob = SavedJob.objects.filter(candidate=candidate).select_related('job').order_by('-id')
+
+    paginator = StandardResultsPagination()
+    page = paginator.paginate_queryset(savedjob, request)
+    serializer = SavedJobSerializer(page, many=True)
+    return paginator.get_paginated_response(serializer.data)
+
+
+# ─────────────────────────────────────────────
+#  APPLICATION STATUS (Protected)
+# ─────────────────────────────────────────────
+
+@api_view(['PATCH'])
+@permission_classes([IsCompanyUser])
+def ApplicationStatus(request, application_id):
+    """Update the status of a job application. Only the company that posted the job can update."""
+    company = get_object_or_404(Company, user_id=request.user)
+    application = get_object_or_404(ApplyList, pk=application_id, job__company_id=company)
+    serializer = ApplicationStatusSerializer(application, data=request.data)
+    if not serializer.is_valid():
+        return Response(
+            {'success': False, 'errors': serializer.errors},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if serializer.validated_data['status'] == application.status:
+        return Response({
+            'success': True,
+            'message': 'Application already has this status.',
+        })
+
+    serializer.save()
+    return Response({
+        'success': True,
+        'message': 'Application status updated successfully.',
+        'status': application.status,
+    })
+
+# ─────────────────────────────────────────────
 #  JOBS (Public)
 # ─────────────────────────────────────────────
 
@@ -451,7 +608,7 @@ def AllJobs(request):
     List all jobs with search, filtering, and pagination.
     Query params: search, category, job_type, location, min_experience, max_experience, page, page_size
     """
-    queryset = JobDetails.objects.all()
+    queryset = JobDetails.objects.filter(is_open=True)
     queryset = _filter_jobs(queryset, request.query_params)
 
     paginator = StandardResultsPagination()
@@ -466,7 +623,7 @@ def AllJobs(request):
 def JobCategories(request):
     """Get all unique job categories with active job count."""
     categories = (
-        JobDetails.objects
+        JobDetails.objects.filter(is_open=True)
         .values('jobcategory')
         .annotate(count=Count('id'))
         .order_by('-count')
@@ -479,7 +636,7 @@ def JobCategories(request):
 @permission_classes([AllowAny])
 def JobDetail(request, pk):
     """Get single job detail."""
-    job = get_object_or_404(JobDetails, pk=pk)
+    job = get_object_or_404(JobDetails, pk=pk, is_open=True)
     return Response({'success': True, 'job': JobDetailsSerializer(job).data})
 
 
@@ -500,111 +657,175 @@ def ContactUs(request):
                     status=status.HTTP_201_CREATED)
 
 
-@api_view(['GET'])
-@permission_classes([IsAdminRoleUser])
-def AdminContactMessages(request):
-    """Admin: list all contact messages with pagination."""
-    messages_qs = ContactMessage.objects.all().order_by('-created_at')
-    paginator = StandardResultsPagination()
-    page = paginator.paginate_queryset(messages_qs, request)
-    serializer = ContactMessageSerializer(page, many=True)
-    return paginator.get_paginated_response(serializer.data)
+# @api_view(['GET'])
+# @permission_classes([IsAdminRoleUser])
+# def AdminContactMessages(request):
+#     """Admin: list all contact messages with pagination."""
+#     messages_qs = ContactMessage.objects.all().order_by('-created_at')
+#     paginator = StandardResultsPagination()
+#     page = paginator.paginate_queryset(messages_qs, request)
+#     serializer = ContactMessageSerializer(page, many=True)
+#     return paginator.get_paginated_response(serializer.data)
 
 
 # ─────────────────────────────────────────────
 #  ADMIN (Protected)
 # ─────────────────────────────────────────────
 
-@api_view(['POST'])
-@permission_classes([AllowAny])
-def AdminLogin(request):
-    """
-    Admin login returning JWT tokens.
-    Authenticates against UserMaster with role='Admin'.
-    """
-    email    = request.data.get('email') or request.data.get('username')
-    password = request.data.get('password')
+# @api_view(['POST'])
+# @permission_classes([AllowAny])
+# def AdminLogin(request):
+#     """
+#     Admin login returning JWT tokens.
+#     Authenticates against UserMaster with role='Admin'.
+#     """
+#     email    = request.data.get('email') or request.data.get('username')
+#     password = request.data.get('password')
 
-    if not email or not password:
-        return Response({'success': False, 'message': 'Email and password are required.'},
-                        status=status.HTTP_400_BAD_REQUEST)
+#     if not email or not password:
+#         return Response({'success': False, 'message': 'Email and password are required.'},
+#                         status=status.HTTP_400_BAD_REQUEST)
 
-    try:
-        user = UserMaster.objects.get(email=email, role='Admin')
-        is_valid = check_password(password, user.password) or (user.password == password)
-        if is_valid:
-            tokens = get_tokens_for_user(user)
-            return Response({
-                'success': True,
-                'message': 'Admin login successful.',
-                'user_id': user.id,
-                'email': user.email,
-                'role': 'Admin',
-                'tokens': tokens,
-            })
-    except UserMaster.DoesNotExist:
-        pass
+#     try:
+#         user = UserMaster.objects.get(email=email, role='Admin')
+#         is_valid = check_password(password, user.password) or (user.password == password)
+#         if is_valid:
+#             tokens = get_tokens_for_user(user)
+#             return Response({
+#                 'success': True,
+#                 'message': 'Admin login successful.',
+#                 'user_id': user.id,
+#                 'email': user.email,
+#                 'role': 'Admin',
+#                 'tokens': tokens,
+#             })
+#     except UserMaster.DoesNotExist:
+#         pass
 
-    if email == 'admin' and password == 'admin':
-        user, _ = UserMaster.objects.get_or_create(
-            email='admin@jobportal.com',
-            defaults={
-                'role': 'Admin',
-                'otp': 0,
-                'password': make_password('admin'),
-                'is_verified': True,
-            }
+#     if email == 'admin' and password == 'admin':
+#         user, _ = UserMaster.objects.get_or_create(
+#             email='admin@jobportal.com',
+#             defaults={
+#                 'role': 'Admin',
+#                 'otp': 0,
+#                 'password': make_password('admin'),
+#                 'is_verified': True,
+#             }
+#         )
+#         tokens = get_tokens_for_user(user)
+#         return Response({
+#             'success': True,
+#             'message': 'Admin login successful (development credentials).',
+#             'user_id': user.id,
+#             'email': user.email,
+#             'role': 'Admin',
+#             'tokens': tokens,
+#         })
+
+#     return Response({'success': False, 'message': 'Invalid admin credentials.'},
+#                     status=status.HTTP_401_UNAUTHORIZED)
+
+
+# @api_view(['GET'])
+# @permission_classes([IsAdminRoleUser])
+# def AdminCandidateList(request):
+#     """List all candidate users with pagination."""
+#     candidates = UserMaster.objects.filter(role='Candidate').order_by('-id')
+#     paginator = StandardResultsPagination()
+#     page = paginator.paginate_queryset(candidates, request)
+#     serializer = UserMasterSerializer(page, many=True)
+#     return paginator.get_paginated_response(serializer.data)
+
+
+# @api_view(['GET'])
+# @permission_classes([IsAdminRoleUser])
+# def AdminCompanyList(request):
+#     """List all company users with pagination."""
+#     companies = UserMaster.objects.filter(role='Company').select_related('company').order_by('-id')
+#     paginator = StandardResultsPagination()
+#     page = paginator.paginate_queryset(companies, request)
+#     serializer = UserMasterSerializer(page, many=True)
+#     return paginator.get_paginated_response(serializer.data)
+
+
+# @api_view(['DELETE'])
+# @permission_classes([IsAdminRoleUser])
+# def DeleteUser(request, pk):
+#     """Admin: delete any user."""
+#     user = get_object_or_404(UserMaster, pk=pk)
+#     user.delete()
+#     return Response({'success': True, 'message': 'User deleted successfully.'})
+
+
+# @api_view(['PATCH'])
+# @permission_classes([IsAdminRoleUser])
+# def VerifyCompany(request, pk):
+#     """Admin: approve a company profile without changing email OTP verification."""
+#     company_user = get_object_or_404(UserMaster, pk=pk, role='Company')
+#     company = get_object_or_404(Company, user_id=company_user)
+#     company.is_approved = True
+#     company.save(update_fields=['is_approved'])
+
+#     try:
+#         email_sent = send_company_approval_email(company) == 1
+#     except (SMTPException, OSError):
+#         logger.exception(
+#             'Company profile %s was approved but its notification email failed',
+#             company.pk,
+#         )
+#         email_sent = False
+
+#     if email_sent:
+#         return Response({
+#             'success': True,
+#             'message': 'Company profile approved and notification email sent.',
+#             'email_sent': True,
+#         })
+
+#     logger.error(
+#         'Company profile %s was approved but the email backend did not confirm delivery',
+#         company.pk,
+#     )
+#     return Response({
+#         'success': True,
+#         'message': 'Company profile approved, but the notification email could not be sent.',
+#         'email_sent': False,
+#     })
+
+
+@api_view(['GET', 'PUT', 'PATCH'])
+@permission_classes([IsCompanyUser])
+def CompanyJobDetail(request, pk):
+    """Get or update a specific job posted by the authenticated company."""
+    company = get_object_or_404(Company, user_id=request.user)
+    job = get_object_or_404(JobDetails, pk=pk, company_id=company)
+
+    if request.method == 'GET':
+        serializer = JobDetailsSerializer(job)
+        return Response({'success': True, 'job': serializer.data})
+
+    elif request.method in ['PUT', 'PATCH']:
+        serializer = JobDetailsSerializer(
+            job, data=request.data,
+            partial=(request.method == 'PATCH')
         )
-        tokens = get_tokens_for_user(user)
-        return Response({
-            'success': True,
-            'message': 'Admin login successful (development credentials).',
-            'user_id': user.id,
-            'email': user.email,
-            'role': 'Admin',
-            'tokens': tokens,
-        })
-
-    return Response({'success': False, 'message': 'Invalid admin credentials.'},
-                    status=status.HTTP_401_UNAUTHORIZED)
+        if not serializer.is_valid():
+            return Response({'success': False, 'errors':
+                             serializer.errors},
+                            status=status.HTTP_400_BAD_REQUEST)
+        serializer.save()
+        return Response({'success': True, 'message': 'Job updated successfully.', 'job': serializer.data})
 
 
-@api_view(['GET'])
-@permission_classes([IsAdminRoleUser])
-def AdminCandidateList(request):
-    """List all candidate users with pagination."""
-    candidates = UserMaster.objects.filter(role='Candidate').order_by('-id')
-    paginator = StandardResultsPagination()
-    page = paginator.paginate_queryset(candidates, request)
-    serializer = UserMasterSerializer(page, many=True)
-    return paginator.get_paginated_response(serializer.data)
+@api_view(['POST'])
+@permission_classes([IsCompanyUser])
+def CloseJob(request, pk):
+    """Close a job posting (mark as not open) for the authenticated company."""
+    company = get_object_or_404(Company, user_id=request.user)
+    job = get_object_or_404(JobDetails, pk=pk, company_id=company)
 
-
-@api_view(['GET'])
-@permission_classes([IsAdminRoleUser])
-def AdminCompanyList(request):
-    """List all company users with pagination."""
-    companies = UserMaster.objects.filter(role='Company').order_by('-id')
-    paginator = StandardResultsPagination()
-    page = paginator.paginate_queryset(companies, request)
-    serializer = UserMasterSerializer(page, many=True)
-    return paginator.get_paginated_response(serializer.data)
-
-
-@api_view(['DELETE'])
-@permission_classes([IsAdminRoleUser])
-def DeleteUser(request, pk):
-    """Admin: delete any user."""
-    user = get_object_or_404(UserMaster, pk=pk)
-    user.delete()
-    return Response({'success': True, 'message': 'User deleted successfully.'})
-
-
-@api_view(['PATCH'])
-@permission_classes([IsAdminRoleUser])
-def VerifyCompany(request, pk):
-    """Admin: mark a company user as verified."""
-    company = get_object_or_404(UserMaster, pk=pk, role='Company')
-    company.is_verified = True
-    company.save()
-    return Response({'success': True, 'message': 'Company verified successfully.'})
+    if not job.is_open:
+        return Response({'success': True, 'message': 'Job is already closed.', 'is_open': False})
+    job.is_open = False
+    job.save(update_fields=['is_open'])
+    return Response({'success': True, 'message': 'Job closed successfully.', 'is_open': False})

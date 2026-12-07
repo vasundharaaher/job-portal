@@ -44,10 +44,12 @@ class Candidate(models.Model):
     shift        = models.CharField(max_length=150, default="")
     jobdescription = models.CharField(max_length=150, default="")
     profile_pic  = models.ImageField(upload_to="app/img/candidate", blank=True, null=True)
+    resume       = models.FileField(upload_to="app/resume", blank=True, null=True)
 
 
 class Company(models.Model):
     user_id          = models.OneToOneField(UserMaster, on_delete=models.CASCADE)
+    is_approved      = models.BooleanField(default=False)
     firstname        = models.CharField(max_length=50)
     lastname         = models.CharField(max_length=50)
     company_name     = models.CharField(max_length=50)
@@ -80,18 +82,31 @@ class JobDetails(models.Model):
     job_type        = models.CharField(max_length=150)
     jobcategory     = models.CharField(max_length=150, default="")
     logo            = models.ImageField(upload_to="app/img/job", blank=True, null=True)
-
+    is_open         = models.BooleanField(default=True)
 
 class ApplyList(models.Model):
+    class Status(models.TextChoices):
+        APPLIED = 'Applied', 'Applied'
+        REVIEWING = 'Reviewing', 'Reviewing'
+        SHORTLISTED = 'Shortlisted', 'Shortlisted'
+        REJECTED = 'Rejected', 'Rejected'
+        HIRED = 'Hired', 'Hired'
+
     candidate    = models.ForeignKey(Candidate, on_delete=models.CASCADE)
     job          = models.ForeignKey(JobDetails, on_delete=models.CASCADE)
     education    = models.CharField(max_length=200)
     website      = models.CharField(max_length=200)
     gender       = models.CharField(max_length=200)
-    resume       = models.FileField(upload_to="app/resume")
-    experience   = models.IntegerField(default=0)
+    resume       = models.FileField(upload_to="app/resume", blank=True, null=True)
+    experience   = models.CharField(max_length=150, default="")
     expectations = models.IntegerField(default=0)
     shift        = models.CharField(max_length=20, default='Day')
+    message      = models.TextField(blank=True, default="")
+    status       = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.APPLIED,
+    )
 
 
 class ContactMessage(models.Model):
@@ -100,6 +115,8 @@ class ContactMessage(models.Model):
     subject    = models.CharField(max_length=200)
     message    = models.TextField()
     created_at = models.DateTimeField(auto_now_add=True)
+    admin_reply = models.TextField(blank=True)
+    reply_sent_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):
         return f"{self.name} - {self.subject}"
@@ -115,3 +132,15 @@ class Bookmark(models.Model):
 
     def __str__(self):
         return f"{self.company.company_name} -> {self.candidate.firstname} {self.candidate.lastname}"
+
+
+class SavedJob(models.Model):
+    job = models.ForeignKey(JobDetails, on_delete=models.CASCADE, related_name='saved')
+    candidate   = models.ForeignKey(Candidate, on_delete=models.CASCADE, related_name='saved_by')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ('candidate', 'job')
+
+    def __str__(self):
+        return f"{self.job.jobname} -> {self.candidate.firstname} {self.candidate.lastname}"
