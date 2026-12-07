@@ -24,6 +24,13 @@ Copy `.env.example` to `.env` (already pre-configured for SQLite development):
 ```bash
 cp .env.example .env
 ```
+Generate a private development key:
+```bash
+python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
+```
+Set the generated value as `SECRET_KEY` in your local `.env` file before
+starting Django. The example file intentionally contains no secret key. Keep
+`.env` private and never paste credentials or real user data into this README.
 
 ### 2. Run Database Migrations
 ```bash
@@ -127,16 +134,16 @@ SMTP settings must be configured as described above for emails to be delivered.
 | `GET` | `/api/company/bookmarks/` | List bookmarked candidates | Company Token |
 | `DELETE` | `/api/bookmarks/<id>/remove/` | Remove candidate bookmark | Company Token |
 
-### ✉️ Contact & Admin (`/api/admin/`)
+### ✉️ Contact 
 | Method | Endpoint | Description | Auth Required |
 |---|---|---|---|
 | `POST` | `/api/contact/` | Submit contact inquiry | None |
-| `POST` | `/api/admin/login/` | Admin login | None |
+<!-- | `POST` | `/api/admin/login/` | Admin login | None |
 | `GET` | `/api/admin/candidates/` | List all candidate users | Admin Token |
 | `GET` | `/api/admin/companies/` | List all company users | Admin Token |
 | `GET` | `/api/admin/contact-messages/` | View contact messages | Admin Token |
 | `PATCH` | `/api/admin/companies/<id>/verify/` | Approve a company profile | Admin Token |
-| `DELETE` | `/api/admin/users/<id>/delete/` | Delete user account | Admin Token |
+| `DELETE` | `/api/admin/users/<id>/delete/` | Delete user account | Admin Token | -->
 
 ---
 
