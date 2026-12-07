@@ -37,6 +37,13 @@ urlpatterns = [
     path('api/company/bookmarks/',                  views.CompanyBookmarks,       name='api-company-bookmarks-self'),
     path('api/company/applications/<int:application_id>/status/',         views.ApplicationStatus,       name='api-company-application-status'),
 
+
+    # ── Saved Job (Candidate) ────────────────────────────────────────────────────
+    path('api/savedjob/<int:job_id>/add/',                      views.AddInSavedjob,            name='api-add-jobsaved'),
+    path('api/savedjob/<int:savedjob_id>/remove/', views.RemoveSavedJob,         name='api-remove-jobsaved'),
+    path('api/candidate/savedjob/',                  views.CandidateSavedJobs,       name='api-candidate-savedjob-self'),
+       
+
     # ── Resume ────────────────────────────────────────────────────────────────
     path('api/applications/<int:application_id>/resume/', views.DownloadResume,   name='api-download-resume'),
 
@@ -44,10 +51,10 @@ urlpatterns = [
     path('api/contact/',                            views.ContactUs,              name='api-contact'),
 
     # ── Admin ─────────────────────────────────────────────────────────────────
-    path('api/admin/login/',                        views.AdminLogin,             name='api-admin-login'),
-    path('api/admin/candidates/',                   views.AdminCandidateList,     name='api-admin-candidates'),
-    path('api/admin/companies/',                    views.AdminCompanyList,       name='api-admin-companies'),
-    path('api/admin/users/<int:pk>/delete/',        views.DeleteUser,             name='api-delete-user'),
-    path('api/admin/companies/<int:pk>/verify/',    views.VerifyCompany,          name='api-verify-company'),
-    path('api/admin/contact-messages/',             views.AdminContactMessages,   name='api-admin-contact-messages'),
+    # path('api/admin/login/',                        views.AdminLogin,             name='api-admin-login'),
+    # path('api/admin/candidates/',                   views.AdminCandidateList,     name='api-admin-candidates'),
+    # path('api/admin/companies/',                    views.AdminCompanyList,       name='api-admin-companies'),
+    # path('api/admin/users/<int:pk>/delete/',        views.DeleteUser,             name='api-delete-user'),
+    # path('api/admin/companies/<int:pk>/verify/',    views.VerifyCompany,          name='api-verify-company'),
+    # path('api/admin/contact-messages/',             views.AdminContactMessages,   name='api-admin-contact-messages'),
 ]

@@ -109,7 +109,7 @@ SMTP settings must be configured as described above for emails to be delivered.
 |---|---|---|---|
 | `GET` | `/api/candidate/profile/` | Get current candidate profile | Candidate Token |
 | `PATCH` | `/api/candidate/profile/update/` | Update profile / upload avatar | Candidate Token |
-| `POST` | `/api/jobs/<job_id>/apply/` | Apply to job (with resume file) | Candidate Token |
+| `POST` | `/api/jobs/<job_id>/apply/` | Apply to job with a message; profile details are included automatically | Candidate Token |
 | `GET` | `/api/candidate/applied-jobs/` | List applied jobs, including status | Candidate Token |
 
 ### 🏢 Company (`/api/company/`)

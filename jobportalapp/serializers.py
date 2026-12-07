@@ -1,9 +1,9 @@
 from rest_framework import serializers
 from .models import (
     UserMaster, Candidate, Company,
-    JobDetails, ApplyList, ContactMessage, Bookmark,
+    JobDetails, ApplyList, ContactMessage, Bookmark, SavedJob
 )
-from .validators import validate_resume_file, validate_image_file
+from .validators import validate_image_file, validate_resume_file
 
 
 class UserMasterSerializer(serializers.ModelSerializer):
@@ -54,7 +54,13 @@ class OTPVerifySerializer(serializers.Serializer):
 
 
 class CandidateSerializer(serializers.ModelSerializer):
+    email = serializers.EmailField(source="user_id.email", read_only=True)
     profile_pic = serializers.ImageField(required=False, allow_null=True, validators=[validate_image_file])
+    resume = serializers.FileField(
+        required=False,
+        allow_null=True,
+        validators=[validate_resume_file],
+    )
 
     class Meta:
         model = Candidate
@@ -84,11 +90,17 @@ class JobDetailsSerializer(serializers.ModelSerializer):
 class ApplyListSerializer(serializers.ModelSerializer):
     job_name     = serializers.CharField(source='job.jobname', read_only=True)
     company_name = serializers.CharField(source='job.companyname', read_only=True)
+    candidate_name = serializers.SerializerMethodField()
+    candidate_email = serializers.EmailField(source='candidate.user_id.email', read_only=True)
+    candidate_contact = serializers.CharField(source='candidate.contact', read_only=True)
 
     class Meta:
         model = ApplyList
         fields = '__all__'
         read_only_fields = ['candidate', 'job', 'status']
+
+    def get_candidate_name(self, obj):
+        return f"{obj.candidate.firstname} {obj.candidate.lastname}".strip()
 
 
 class ApplicationStatusSerializer(serializers.ModelSerializer):
@@ -97,12 +109,8 @@ class ApplicationStatusSerializer(serializers.ModelSerializer):
         fields = ['status']
 
 
-class ApplyJobSerializer(serializers.ModelSerializer):
-    resume = serializers.FileField(validators=[validate_resume_file])
-
-    class Meta:
-        model = ApplyList
-        fields = ['education', 'website', 'gender', 'resume', 'experience', 'expectations', 'shift']
+class ApplyJobSerializer(serializers.Serializer):
+    message = serializers.CharField(max_length=2000, trim_whitespace=True)
 
 
 class ContactMessageSerializer(serializers.ModelSerializer):
@@ -123,3 +131,19 @@ class BookmarkSerializer(serializers.ModelSerializer):
 
     def get_candidate_name(self, obj):
         return f"{obj.candidate.firstname} {obj.candidate.lastname}"
+
+
+class SavedJobSerializer(serializers.ModelSerializer):
+    job_id = serializers.PrimaryKeyRelatedField(
+        source="job",
+        queryset=JobDetails.objects.all(),
+    )
+    company_name = serializers.CharField(source='job.companyname', read_only=True)
+    job_name   = serializers.CharField(source='job.jobname', read_only=True)
+
+
+    class Meta:
+        model = SavedJob
+        fields = ['id', 'job_id', 'job_name', 'company_name', 'created_at']
+        read_only_fields = ['id', 'created_at', 'job_name', 'company_name']
+
