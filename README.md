@@ -130,12 +130,9 @@ CSRF_TRUSTED_ORIGINS=https://<your-render-service>.onrender.com
 SECURE_SSL_REDIRECT=True
 SECURE_HSTS_SECONDS=31536000
 CLOUDINARY_URL=<Cloudinary connection URL>
-EMAIL_HOST=smtp.gmail.com
-EMAIL_PORT=587
-EMAIL_USE_TLS=True
-EMAIL_HOST_USER=<your-email-address>
-EMAIL_HOST_PASSWORD=<your-email-provider-app-password>
-DEFAULT_FROM_EMAIL=<your-email-address>
+EMAIL_BACKEND=anymail.backends.resend.EmailBackend
+RESEND_API_KEY=<Resend sending API key>
+DEFAULT_FROM_EMAIL=<sender address on your verified Resend domain>
 ```
 
 Generate a secret locally with:
@@ -144,8 +141,12 @@ Generate a secret locally with:
 python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
 ```
 
-Use an email provider credential intended for SMTP; never commit secrets.
-Gmail App Passwords require 2-Step Verification and may have sending limits.
+Render Free blocks outbound SMTP ports, so use Resend's HTTPS API rather than
+Gmail SMTP. Create a Resend account, verify a sending domain, and create an API
+key with sending permission. Resend's free plan has daily and monthly
+quotas; see its current [pricing](https://resend.com/pricing). Never commit
+the API key. Gmail SMTP remains suitable for local development, but not for a
+Render Free web service.
 Create a Django admin account after deployment using the Render Shell:
 
 ```bash
@@ -179,18 +180,21 @@ committed `.env` files.
 
 ## ✉️ Configure Email OTP
 
-For a no-cost development setup, the API can send verification codes through a
-Gmail account's SMTP service. Enable 2-Step Verification on the account and
-create a Google App Password. Copy `.env.example` to `.env`, then set
-`EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, and `DEFAULT_FROM_EMAIL` to your
-account and App Password. Do not use your regular Gmail password or commit
-`.env`.
+For local development, the API can send verification codes through Gmail
+SMTP. Enable 2-Step Verification and create a Google App Password. Set
+`EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, and `DEFAULT_FROM_EMAIL` in your
+local `.env`; do not use your regular Gmail password or commit `.env`.
+
+For a Render Free deployment, SMTP ports are blocked. Use Resend's HTTPS API:
+verify a sender domain, create a sending API key, then set
+`EMAIL_BACKEND=anymail.backends.resend.EmailBackend`,
+`RESEND_API_KEY`, and `DEFAULT_FROM_EMAIL` in Render's environment settings.
+The sender address must belong to a domain verified in Resend.
 
 Registration sends the OTP to the supplied email address. If email delivery
 fails, registration is rolled back and the API returns `503`; try again after
-checking the SMTP settings. Email addresses must be verified before login.
-Gmail may impose sending limits, and this setup is intended for development
-and low-volume use.
+checking the email provider settings. Email addresses must be verified before
+login. Provider quotas and recipient restrictions may apply.
 
 ## Django Admin Workflows
 
@@ -201,7 +205,7 @@ after their profile is approved; changing profile details returns it to
 pending approval. The approval notification is sent using the configured
 email settings. Open a contact message to compose a reply, then choose
 **Save and send reply**. The reply and send time are saved with the message.
-SMTP settings must be configured as described above for emails to be delivered.
+Email settings must be configured as described above for emails to be delivered.
 
 ---
 
