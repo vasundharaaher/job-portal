@@ -11,7 +11,7 @@ A production-ready, clean, and secure RESTful backend API for an online Job Port
 - **Zero-IDOR Design:** Candidate and Company actions are strictly bound to `request.user` extracted from verified JWT tokens.
 - **Search, Filtering & Pagination:** Full keyword search, category, location, and experience filtering with customizable page sizes.
 - **File Upload Validation:** Validation for resumes (PDF, DOC, DOCX up to 5MB) and profile/logo images (JPG, PNG, WEBP up to 3MB).
-- **Dual Database Support:** Instant local development with **SQLite** (zero installation), and seamless 1-variable switch to **MySQL** for deployment.
+- **Database Support:** Instant local development with **SQLite**, plus **MySQL** and PostgreSQL deployment configurations.
 - **Django Admin:** Fully registered admin panel with search, filters, and list displays.
 - **Comprehensive Unit Tests:** 100% passing test suite.
 
@@ -52,7 +52,7 @@ The server will start at: `http://127.0.0.1:8000`
 
 ## 🗄️ Switching to MySQL for Deployment
 
-To switch from SQLite to MySQL, simply update your `.env` file:
+To use a local MySQL server, update your `.env` file:
 ```dotenv
 DB_ENGINE=mysql
 DB_NAME=jobportal_db_final
@@ -65,6 +65,117 @@ Then run:
 ```bash
 python manage.py migrate
 ```
+
+For a free hosted MySQL-compatible database, TiDB Cloud Starter currently
+offers a monthly free quota. TiDB is MySQL-protocol compatible, but it is not
+Oracle MySQL; review its [plan quotas](https://docs.pingcap.com/tidbcloud/select-cluster-tier/)
+and [compatibility limitations](https://docs.pingcap.com/tidbcloud/serverless-limitations/)
+before relying on it.
+
+## 🚀 Free-tier deployment
+
+One workable split deployment is **Cloudflare Pages** for the React site,
+**Render** for the Django API, **TiDB Cloud Starter** for a MySQL-compatible
+database, and **Cloudinary** for uploaded resumes and images. The frontend and
+backend are separate GitHub repositories, so create one hosting service from
+each repository. Free plans have usage limits and can change. Render's free
+web service spins down after 15 minutes without traffic and has an ephemeral
+filesystem; do not rely on SQLite or local `media/` for deployed user data.
+See the current
+[Render free plan limitations](https://render.com/docs/free),
+[TiDB Cloud Starter quotas](https://docs.pingcap.com/tidbcloud/select-cluster-tier/), and
+[Cloudinary plans](https://cloudinary.com/pricing).
+
+Before starting, commit and push the deployment changes to both GitHub
+repositories. The frontend and backend stay in their own repositories, but
+follow this sequence as one coordinated deployment.
+
+### 1. Deploy the database
+
+Create a MySQL-compatible TiDB Cloud Starter instance. In TiDB's Connect
+dialog, save the host, port, database name, user name, and generated password.
+The Starter service requires TLS. For a Render Debian environment, set
+`DB_SSL_CA=/etc/ssl/certs/ca-certificates.crt`. Keep the credentials private.
+TiDB is MySQL-protocol compatible, but not Oracle MySQL. If you have a
+different hosted MySQL server, use its connection details instead. TiDB's
+public endpoint also requires your Render service's outbound IP range to be
+allowed by the TiDB firewall; add it before the backend migration runs.
+
+### 2. Deploy the API
+
+Create a Render **Web Service** from the `job-portal` GitHub repository with:
+
+- Root directory: leave blank (the repository itself is the backend root)
+- Build command: `pip install -r requirements.txt && python manage.py collectstatic --noinput`
+- Start command: `python manage.py migrate && gunicorn jobportal.wsgi:application --bind 0.0.0.0:$PORT`
+
+Set these Render environment variables (replace the example domains). Remove
+any old `DATABASE_URL` variable from Render; when set, it takes precedence
+over the MySQL settings.
+
+```text
+SECRET_KEY=<a newly generated, private Django secret>
+DEBUG=False
+ALLOWED_HOSTS=<your-render-service>.onrender.com
+DB_ENGINE=mysql
+DB_NAME=<database name from TiDB>
+DB_USER=<user name from TiDB>
+DB_PASSWORD=<generated TiDB password>
+DB_HOST=<host from TiDB>
+DB_PORT=<port from TiDB, typically 4000>
+DB_SSL_CA=/etc/ssl/certs/ca-certificates.crt
+CORS_ALLOW_ALL=False
+CORS_ALLOWED_ORIGINS=https://<your-pages-site>.pages.dev
+CSRF_TRUSTED_ORIGINS=https://<your-render-service>.onrender.com
+SECURE_SSL_REDIRECT=True
+SECURE_HSTS_SECONDS=31536000
+CLOUDINARY_URL=<Cloudinary connection URL>
+EMAIL_HOST=smtp.gmail.com
+EMAIL_PORT=587
+EMAIL_USE_TLS=True
+EMAIL_HOST_USER=<your-email-address>
+EMAIL_HOST_PASSWORD=<your-email-provider-app-password>
+DEFAULT_FROM_EMAIL=<your-email-address>
+```
+
+Generate a secret locally with:
+
+```bash
+python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
+```
+
+Use an email provider credential intended for SMTP; never commit secrets.
+Gmail App Passwords require 2-Step Verification and may have sending limits.
+Create a Django admin account after deployment using the Render Shell:
+
+```bash
+python manage.py createsuperuser
+```
+
+Cloudinary is optional in local development. For deployment, configure
+`CLOUDINARY_URL` so user uploads survive service restarts and deploys.
+
+### 3. Deploy the frontend
+
+Create a Cloudflare Pages project from the `jobportal-ui` GitHub repository:
+
+- Root directory: leave blank (the repository itself is the frontend root)
+- Build command: `npm run build`
+- Build output directory: `dist`
+- Environment variable: `VITE_API_BASE_URL=https://<your-render-service>.onrender.com/api`
+
+The `public/_redirects` file routes frontend paths to the React app, so direct
+links and page refreshes continue to work. After the first frontend deploy,
+update `CORS_ALLOWED_ORIGINS` on Render to the actual Pages URL and redeploy
+the API.
+
+### 4. Verify
+
+Open the frontend and test registration/OTP delivery, login, job listing, an
+upload, and the admin site at
+`https://<your-render-service>.onrender.com/admin/`. Confirm that all
+production environment variables are set in the hosting dashboard, not in
+committed `.env` files.
 
 ## ✉️ Configure Email OTP
 
