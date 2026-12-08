@@ -24,7 +24,11 @@ class UserMaster(models.Model):
 
 
 class Candidate(models.Model):
-    user_id      = models.OneToOneField(UserMaster, on_delete=models.CASCADE)
+    user_id      = models.OneToOneField(
+        UserMaster,
+        on_delete=models.CASCADE,
+        db_column="user_id",
+    )
     firstname    = models.CharField(max_length=50)
     lastname     = models.CharField(max_length=50)
     contact      = models.CharField(max_length=50)
@@ -48,7 +52,11 @@ class Candidate(models.Model):
 
 
 class Company(models.Model):
-    user_id          = models.OneToOneField(UserMaster, on_delete=models.CASCADE)
+    user_id          = models.OneToOneField(
+        UserMaster,
+        on_delete=models.CASCADE,
+        db_column="user_id",
+    )
     is_approved      = models.BooleanField(default=False)
     firstname        = models.CharField(max_length=50)
     lastname         = models.CharField(max_length=50)

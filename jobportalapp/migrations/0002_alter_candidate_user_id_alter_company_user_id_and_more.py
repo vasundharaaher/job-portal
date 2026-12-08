@@ -14,12 +14,12 @@ class Migration(migrations.Migration):
         migrations.AlterField(
             model_name='candidate',
             name='user_id',
-            field=models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, to='jobportalapp.usermaster'),
+            field=models.OneToOneField(db_column='user_id', on_delete=django.db.models.deletion.CASCADE, to='jobportalapp.usermaster'),
         ),
         migrations.AlterField(
             model_name='company',
             name='user_id',
-            field=models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, to='jobportalapp.usermaster'),
+            field=models.OneToOneField(db_column='user_id', on_delete=django.db.models.deletion.CASCADE, to='jobportalapp.usermaster'),
         ),
         migrations.AlterField(
             model_name='usermaster',

@@ -109,11 +109,11 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='company',
             name='user_id',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='jobportalapp.usermaster'),
+            field=models.ForeignKey(db_column='user_id', db_constraint=False, on_delete=django.db.models.deletion.CASCADE, to='jobportalapp.usermaster'),
         ),
         migrations.AddField(
             model_name='candidate',
             name='user_id',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='jobportalapp.usermaster'),
+            field=models.ForeignKey(db_column='user_id', db_constraint=False, on_delete=django.db.models.deletion.CASCADE, to='jobportalapp.usermaster'),
         ),
     ]
