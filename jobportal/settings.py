@@ -45,6 +45,7 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     # Third-party
+    "anymail",
     "rest_framework",
     "rest_framework_simplejwt",
     "corsheaders",
@@ -92,6 +93,8 @@ EMAIL_BACKEND = os.getenv(
     "EMAIL_BACKEND",
     "django.core.mail.backends.smtp.EmailBackend",
 )
+RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
+ANYMAIL = {"RESEND_API_KEY": RESEND_API_KEY}
 EMAIL_HOST = os.getenv("EMAIL_HOST", "smtp.gmail.com")
 EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
 EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "True").lower() in ("true", "1", "yes")
