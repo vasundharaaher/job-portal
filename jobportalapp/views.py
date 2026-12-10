@@ -1,10 +1,7 @@
 import logging
-import secrets
-from smtplib import SMTPException
 
-from django.conf import settings
 from django.contrib.auth.hashers import make_password, check_password
-from django.core.mail import send_mail
+from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
@@ -23,6 +20,13 @@ from .authentication import (
     IsCompanyUser,
     IsAdminRoleUser,
 )
+from .firebase_auth import (
+    FirebaseAuthUnavailable,
+    InvalidFirebaseIdToken,
+    FirebaseUserNotFound,
+    get_firebase_user,
+    verify_firebase_id_token,
+)
 from .models import (
     SavedJob, UserMaster, Candidate, Company,
     JobDetails, ApplyList, ContactMessage, Bookmark,
@@ -39,6 +43,43 @@ from .serializers import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _firebase_token_from_request(request):
+    authorization = request.headers.get('Authorization', '')
+    scheme, separator, token = authorization.partition(' ')
+    if separator and scheme.lower() == 'bearer' and token.strip():
+        return token.strip()
+    return None
+
+
+def _verify_request_firebase_token(request):
+    token = _firebase_token_from_request(request)
+    if not token:
+        return None, Response(
+            {'success': False, 'message': 'A Firebase ID token is required.'},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    try:
+        return verify_firebase_id_token(token), None
+    except InvalidFirebaseIdToken:
+        return None, Response(
+            {'success': False, 'message': 'The Firebase ID token is invalid or expired.'},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+    except ImproperlyConfigured:
+        logger.exception('Firebase Admin is not configured.')
+        return None, Response(
+            {'success': False, 'message': 'Email verification is temporarily unavailable.'},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    except FirebaseAuthUnavailable:
+        logger.exception('Firebase Admin could not verify an ID token.')
+        return None, Response(
+            {'success': False, 'message': 'Email verification is temporarily unavailable.'},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
 
 
 def _filter_jobs(queryset, query_params):
@@ -92,63 +133,149 @@ def _filter_jobs(queryset, query_params):
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@authentication_classes([])
 def RegisterUser(request):
-    """Register a new Candidate or Company user with hashed password."""
+    """Create an unverified Candidate or Company account using Firebase identity."""
     serializer = RegisterSerializer(data=request.data)
     if not serializer.is_valid():
         return Response({'success': False, 'errors': serializer.errors},
                         status=status.HTTP_400_BAD_REQUEST)
 
     data = serializer.validated_data
-    otp = secrets.randbelow(900000) + 100000
+    claims, error_response = _verify_request_firebase_token(request)
+    if error_response:
+        return error_response
 
-    try:
-        with transaction.atomic():
-            user = UserMaster.objects.create(
-                role=data['role'],
-                otp=otp,
-                email=data['email'],
-                password=make_password(data['password']),
+    firebase_uid = claims.get('uid')
+    firebase_email = (claims.get('email') or '').strip()
+    if (
+        not firebase_uid
+        or not firebase_email
+        or firebase_email.casefold() != data['email'].strip().casefold()
+    ):
+        return Response(
+            {'success': False, 'message': 'The Firebase account email does not match.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    existing_firebase_user = UserMaster.objects.filter(
+        firebase_uid=firebase_uid
+    ).first()
+    if existing_firebase_user:
+        if (
+            existing_firebase_user.email.casefold() != firebase_email.casefold()
+            or existing_firebase_user.role != data['role']
+        ):
+            return Response(
+                {'success': False, 'message': 'This Firebase account is linked to a different registration.'},
+                status=status.HTTP_409_CONFLICT,
             )
-
-            if data['role'] == 'Candidate':
-                Candidate.objects.create(
-                    user_id=user,
-                    firstname=data['fname'],
-                    lastname=data['lname'],
-                )
-            else:
-                Company.objects.create(
-                    user_id=user,
-                    firstname=data['fname'],
-                    lastname=data['lname'],
-                )
-
-            send_mail(
-                subject='Your Job Portal verification code',
-                message=f'Your email verification code is {otp}.',
-                from_email=settings.DEFAULT_FROM_EMAIL,
-                recipient_list=[user.email],
-                fail_silently=False,
+        if existing_firebase_user.is_verified:
+            return Response(
+                {'success': False, 'message': 'This account is already registered. Please sign in.'},
+                status=status.HTTP_409_CONFLICT,
             )
-    except (OSError, SMTPException):
-        logger.exception('Could not send verification email to %s', data['email'])
+        return Response(
+            {
+                'success': True,
+                'message': 'Registration is ready. Verify your email using the Firebase link.',
+                'email': existing_firebase_user.email,
+                'user_id': existing_firebase_user.id,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    if UserMaster.objects.filter(email__iexact=firebase_email).exists():
         return Response(
             {
                 'success': False,
-                'message': 'Could not send the verification email. Please try again later.',
+                'message': 'An account already uses this email. Please sign in instead.',
             },
-            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            status=status.HTTP_409_CONFLICT,
         )
+
+    with transaction.atomic():
+        user = UserMaster.objects.create(
+            role=data['role'],
+            otp=0,
+            email=firebase_email,
+            password=make_password(data['password']),
+            firebase_uid=firebase_uid,
+            is_verified=False,
+        )
+
+        if data['role'] == 'Candidate':
+            Candidate.objects.create(
+                user_id=user,
+                firstname=data['fname'],
+                lastname=data['lname'],
+                contact='',
+                state='',
+                city='',
+                address='',
+                dob='',
+                gender='',
+            )
+        else:
+            Company.objects.create(
+                user_id=user,
+                firstname=data['fname'],
+                lastname=data['lname'],
+                company_name=f"{data['fname']} {data['lname']}".strip(),
+            )
 
     response_data = {
         'success': True,
-        'message': 'Registered successfully. Please verify your OTP.',
+        'message': 'Account created. Verify your email using the Firebase link.',
         'email': user.email,
         'user_id': user.id,
     }
 
     return Response(response_data, status=status.HTTP_201_CREATED)
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@authentication_classes([])
+def FirebaseVerifyEmail(request):
+    """Mark a pending account verified after Firebase confirms its email."""
+    claims, error_response = _verify_request_firebase_token(request)
+    if error_response:
+        return error_response
+
+    if not claims.get('email_verified'):
+        return Response(
+            {'success': False, 'message': 'Please verify your email using the link we sent.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    firebase_uid = claims.get('uid')
+    firebase_email = (claims.get('email') or '').strip()
+    user = UserMaster.objects.filter(firebase_uid=firebase_uid).first()
+    if not user or user.email.casefold() != firebase_email.casefold():
+        return Response(
+            {'success': False, 'message': 'No matching registration was found.'},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+    if not user.is_active:
+        return Response(
+            {'success': False, 'message': 'This account is inactive.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    if not user.is_verified:
+        user.is_verified = True
+        user.save(update_fields=['is_verified', 'is_updated'])
+
+    tokens = get_tokens_for_user(user)
+    return Response({
+        'success': True,
+        'message': 'Email verified successfully.',
+        'user_id': user.id,
+        'email': user.email,
+        'role': user.role,
+        'tokens': tokens,
+    })
 
 
 @api_view(['POST'])
@@ -161,7 +288,10 @@ def OtpVerify(request):
                         status=status.HTTP_400_BAD_REQUEST)
 
     data = serializer.validated_data
-    email_users = UserMaster.objects.filter(email=data['email'])
+    email_users = UserMaster.objects.filter(
+        email=data['email'],
+        firebase_uid__isnull=True,
+    )
     if not email_users.exists():
         return Response({'success': False, 'message': 'User not found.'},
                         status=status.HTTP_404_NOT_FOUND)
@@ -242,6 +372,41 @@ def LoginUser(request):
     if user.password == data['password']:
         user.password = make_password(data['password'])
         user.save(update_fields=['password'])
+
+    if not user.is_verified and user.firebase_uid:
+        try:
+            firebase_user = get_firebase_user(user.firebase_uid)
+        except ImproperlyConfigured:
+            logger.exception('Firebase Admin is not configured for email verification.')
+            return Response(
+                {'success': False, 'message': 'Email verification is temporarily unavailable.'},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except FirebaseAuthUnavailable:
+            logger.exception('Firebase Admin could not check the account verification status.')
+            return Response(
+                {'success': False, 'message': 'Email verification is temporarily unavailable.'},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except FirebaseUserNotFound:
+            return Response(
+                {'success': False, 'message': 'Please verify your email before logging in.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        if firebase_user.disabled:
+            return Response(
+                {'success': False, 'message': 'This account is inactive.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        if (
+            firebase_user.email_verified
+            and firebase_user.email
+            and firebase_user.email.casefold() == user.email.casefold()
+        ):
+            user.is_verified = True
+            user.save(update_fields=['is_verified', 'is_updated'])
 
     if not user.is_verified:
         return Response(

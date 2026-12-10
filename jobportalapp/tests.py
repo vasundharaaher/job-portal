@@ -1,6 +1,6 @@
 import io
 import tempfile
-from smtplib import SMTPException
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth.hashers import check_password
@@ -79,7 +79,20 @@ class JobPortalAPITests(TestCase):
             'cpassword': 'StrongPassword123!',
             'role': 'Candidate',
         }
-        res = self.client.post('/api/auth/register/', payload, format='json')
+        with patch(
+            'jobportalapp.views.verify_firebase_id_token',
+            return_value={
+                'uid': 'firebase-candidate-uid',
+                'email': 'david@example.com',
+                'email_verified': False,
+            },
+        ):
+            res = self.client.post(
+                '/api/auth/register/',
+                payload,
+                format='json',
+                HTTP_AUTHORIZATION='Bearer firebase-id-token',
+            )
         self.assertEqual(res.status_code, status.HTTP_201_CREATED)
         self.assertTrue(res.data['success'])
 
@@ -87,12 +100,13 @@ class JobPortalAPITests(TestCase):
         # Ensure password is not stored in plaintext
         self.assertNotEqual(user.password, 'StrongPassword123!')
         self.assertTrue(check_password('StrongPassword123!', user.password))
-        self.assertNotIn('otp_dev_only', res.data)
-        self.assertEqual(mail.outbox[-1].to, ['david@example.com'])
-        self.assertIn(str(user.otp), mail.outbox[-1].body)
+        self.assertFalse(user.is_verified)
+        self.assertEqual(user.firebase_uid, 'firebase-candidate-uid')
+        self.assertEqual(user.otp, 0)
+        self.assertEqual(mail.outbox, [])
+        self.assertEqual(user.candidate.contact, '')
 
-    @patch('jobportalapp.views.send_mail', side_effect=SMTPException('SMTP unavailable'))
-    def test_registration_rolls_back_if_verification_email_fails(self, send_mail_mock):
+    def test_registration_requires_firebase_id_token(self):
         response = self.client.post('/api/auth/register/', {
             'fname': 'Sam',
             'lname': 'Taylor',
@@ -102,9 +116,153 @@ class JobPortalAPITests(TestCase):
             'role': 'Candidate',
         }, format='json')
 
-        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
         self.assertFalse(UserMaster.objects.filter(email='sam@example.com').exists())
-        send_mail_mock.assert_called_once()
+
+    @patch(
+        'jobportalapp.views.verify_firebase_id_token',
+        return_value={
+            'uid': 'firebase-company-uid',
+            'email': 'company-signup@example.com',
+            'email_verified': False,
+        },
+    )
+    def test_company_registration_creates_initial_company_profile(self, verify_token_mock):
+        response = self.client.post(
+            '/api/auth/register/',
+            {
+                'fname': 'Taylor',
+                'lname': 'Reed',
+                'email': 'company-signup@example.com',
+                'password': 'StrongPassword123!',
+                'cpassword': 'StrongPassword123!',
+                'role': 'Company',
+            },
+            format='json',
+            HTTP_AUTHORIZATION='Bearer firebase-id-token',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        company_user = UserMaster.objects.get(email='company-signup@example.com')
+        self.assertEqual(company_user.company.company_name, 'Taylor Reed')
+        verify_token_mock.assert_called_once_with('firebase-id-token')
+
+    def test_firebase_verification_requires_verified_matching_token(self):
+        user = UserMaster.objects.create(
+            email='verified@example.com',
+            role='Candidate',
+            otp=0,
+            password='hashed',
+            firebase_uid='verified-firebase-uid',
+        )
+        Candidate.objects.create(
+            user_id=user,
+            firstname='First',
+            lastname='Last',
+            contact='',
+            state='',
+            city='',
+            address='',
+            dob='',
+            gender='',
+        )
+
+        with patch(
+            'jobportalapp.views.verify_firebase_id_token',
+            return_value={
+                'uid': 'verified-firebase-uid',
+                'email': 'verified@example.com',
+                'email_verified': False,
+            },
+        ):
+            unverified_response = self.client.post(
+                '/api/auth/firebase/verify-email/',
+                {},
+                format='json',
+                HTTP_AUTHORIZATION='Bearer firebase-id-token',
+            )
+        self.assertEqual(unverified_response.status_code, status.HTTP_403_FORBIDDEN)
+        user.refresh_from_db()
+        self.assertFalse(user.is_verified)
+
+        with patch(
+            'jobportalapp.views.verify_firebase_id_token',
+            return_value={
+                'uid': 'verified-firebase-uid',
+                'email': 'verified@example.com',
+                'email_verified': True,
+            },
+        ):
+            verified_response = self.client.post(
+                '/api/auth/firebase/verify-email/',
+                {},
+                format='json',
+                HTTP_AUTHORIZATION='Bearer firebase-id-token',
+            )
+        self.assertEqual(verified_response.status_code, status.HTTP_200_OK)
+        self.assertIn('access', verified_response.data['tokens'])
+        user.refresh_from_db()
+        self.assertTrue(user.is_verified)
+
+    def test_legacy_otp_cannot_bypass_firebase_email_verification(self):
+        user = UserMaster.objects.create(
+            email='firebase-pending@example.com',
+            role='Candidate',
+            otp=0,
+            password='hashed',
+            firebase_uid='pending-firebase-uid',
+        )
+
+        response = self.client.post(
+            '/api/auth/otp-verify/',
+            {'email': user.email, 'otp': 0},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        user.refresh_from_db()
+        self.assertFalse(user.is_verified)
+
+    @patch(
+        'jobportalapp.views.get_firebase_user',
+        return_value=SimpleNamespace(
+            email_verified=True,
+            email='linkverified@example.com',
+            disabled=False,
+        ),
+    )
+    def test_login_completes_firebase_verification_after_email_link(self, get_user_mock):
+        from django.contrib.auth.hashers import make_password
+        user = UserMaster.objects.create(
+            email='linkverified@example.com',
+            role='Candidate',
+            otp=0,
+            password=make_password('CandidatePass123!'),
+            firebase_uid='linkverified-firebase-uid',
+        )
+        Candidate.objects.create(
+            user_id=user,
+            firstname='A',
+            lastname='B',
+            contact='',
+            state='',
+            city='',
+            address='',
+            dob='',
+            gender='',
+        )
+
+        response = self.client.post('/api/auth/login/', {
+            'email': user.email,
+            'password': 'CandidatePass123!',
+            'role': 'Candidate',
+        }, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn('tokens', response.data)
+        get_user_mock.assert_called_once_with('linkverified-firebase-uid')
+        user.refresh_from_db()
+        self.assertTrue(user.is_verified)
 
     def test_unverified_user_cannot_log_in(self):
         from django.contrib.auth.hashers import make_password

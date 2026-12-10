@@ -130,9 +130,8 @@ CSRF_TRUSTED_ORIGINS=https://<your-render-service>.onrender.com
 SECURE_SSL_REDIRECT=True
 SECURE_HSTS_SECONDS=31536000
 CLOUDINARY_URL=<Cloudinary connection URL>
-EMAIL_BACKEND=anymail.backends.resend.EmailBackend
-RESEND_API_KEY=<Resend sending API key>
-DEFAULT_FROM_EMAIL=<sender address on your verified Resend domain>
+FIREBASE_PROJECT_ID=<Firebase project ID>
+FIREBASE_SERVICE_ACCOUNT_JSON=<complete private service-account JSON>
 ```
 
 Generate a secret locally with:
@@ -141,12 +140,10 @@ Generate a secret locally with:
 python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
 ```
 
-Render Free blocks outbound SMTP ports, so use Resend's HTTPS API rather than
-Gmail SMTP. Create a Resend account, verify a sending domain, and create an API
-key with sending permission. Resend's free plan has daily and monthly
-quotas; see its current [pricing](https://resend.com/pricing). Never commit
-the API key. Gmail SMTP remains suitable for local development, but not for a
-Render Free web service.
+Keep `FIREBASE_SERVICE_ACCOUNT_JSON` private. Do not commit the service-account
+key or place it in frontend environment variables. Firebase sends signup
+verification links; Django email settings are only needed for optional admin
+notifications such as company approvals and contact replies.
 Create a Django admin account after deployment using the Render Shell:
 
 ```bash
@@ -164,46 +161,60 @@ Create a Cloudflare Pages project from the `jobportal-ui` GitHub repository:
 - Build command: `npm run build`
 - Build output directory: `dist`
 - Environment variable: `VITE_API_BASE_URL=https://<your-render-service>.onrender.com/api`
+- Firebase client environment variables: `VITE_FIREBASE_API_KEY`,
+  `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, and
+  `VITE_FIREBASE_APP_ID`
 
 The `public/_redirects` file routes frontend paths to the React app, so direct
 links and page refreshes continue to work. After the first frontend deploy,
-update `CORS_ALLOWED_ORIGINS` on Render to the actual Pages URL and redeploy
+add the Pages hostname under Firebase Authentication's **Authorized domains**.
+Update `CORS_ALLOWED_ORIGINS` on Render to the actual Pages URL and redeploy
 the API.
 
 ### 4. Verify
 
-Open the frontend and test registration/OTP delivery, login, job listing, an
+Open the frontend and test registration/email-link verification, login, job listing, an
 upload, and the admin site at
 `https://<your-render-service>.onrender.com/admin/`. Confirm that all
 production environment variables are set in the hosting dashboard, not in
 committed `.env` files.
 
-## ✉️ Configure Email OTP
+## ✉️ Configure free email verification
 
-For local development, the API can send verification codes through Gmail
-SMTP. Enable 2-Step Verification and create a Google App Password. Set
-`EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, and `DEFAULT_FROM_EMAIL` in your
-local `.env`; do not use your regular Gmail password or commit `.env`.
+Firebase Authentication's Spark plan sends verification links from Firebase,
+so signup does not require Resend or a custom sending domain. Its published
+Spark quota is 1,000 address-verification emails per day; quotas and abuse
+protections may change. See [Firebase Authentication limits](https://firebase.google.com/docs/auth/limits).
 
-For a Render Free deployment, SMTP ports are blocked. Use Resend's HTTPS API:
-verify a sender domain, create a sending API key, then set
-`EMAIL_BACKEND=anymail.backends.resend.EmailBackend`,
-`RESEND_API_KEY`, and `DEFAULT_FROM_EMAIL` in Render's environment settings.
-The sender address must belong to a domain verified in Resend.
+1. Create a Firebase project and add a Web app. Enable **Authentication >
+   Sign-in method > Email/Password**.
+2. In **Authentication > Settings > Authorized domains**, add the deployed
+   Cloudflare Pages hostname (for example, `your-site.pages.dev`).
+3. In **Project settings > Service accounts**, create a private key. In Render,
+   set `FIREBASE_PROJECT_ID` to the Firebase project ID and
+   `FIREBASE_SERVICE_ACCOUNT_JSON` to the complete JSON key contents. Keep this
+   private key only on the backend.
+4. In Cloudflare Pages, set the four `VITE_FIREBASE_*` values from the Firebase
+   Web app configuration. Also set `VITE_API_BASE_URL` to the Render API URL
+   ending in `/api`, then redeploy.
+5. Register a test account, click Firebase's verification link, and confirm the
+   app signs the user in after verification. If the link is opened on another
+   device, sign in with the account password; the backend checks Firebase's
+   verified status before allowing login.
 
-Registration sends the OTP to the supplied email address. If email delivery
-fails, registration is rolled back and the API returns `503`; try again after
-checking the email provider settings. Email addresses must be verified before
-login. Provider quotas and recipient restrictions may apply.
+This flow uses a **verification link, not a six-digit OTP**. Existing Django
+accounts and Django JWT sessions remain supported. Optional Django email
+notifications (such as company approvals) still need a configured email
+provider; this is separate from signup verification.
 
 ## Django Admin Workflows
 
 In Django admin, select companies from the **Companies** list and choose
 **Approve selected company profiles** to approve their profiles. This is
-separate from email OTP verification. Company accounts can post jobs only
+separate from Firebase email-link verification. Company accounts can post jobs only
 after their profile is approved; changing profile details returns it to
 pending approval. The approval notification is sent using the configured
-email settings. Open a contact message to compose a reply, then choose
+optional Django email settings. Open a contact message to compose a reply, then choose
 **Save and send reply**. The reply and send time are saved with the message.
 Email settings must be configured as described above for emails to be delivered.
 
@@ -214,8 +225,9 @@ Email settings must be configured as described above for emails to be delivered.
 ### 🔐 Authentication (`/api/auth/`)
 | Method | Endpoint | Description | Auth Required |
 |---|---|---|---|
-| `POST` | `/api/auth/register/` | Register Candidate or Company | None |
-| `POST` | `/api/auth/otp-verify/` | Verify OTP & receive JWT tokens | None |
+| `POST` | `/api/auth/register/` | Create pending account using Firebase ID token | Firebase ID token |
+| `POST` | `/api/auth/firebase/verify-email/` | Confirm Firebase email verification & receive JWT tokens | Firebase ID token |
+| `POST` | `/api/auth/otp-verify/` | Verify a legacy OTP & receive JWT tokens | None |
 | `POST` | `/api/auth/login/` | Login with email/password & receive tokens | None |
 | `POST` | `/api/auth/token/refresh/` | Refresh access token using refresh token | None |
 

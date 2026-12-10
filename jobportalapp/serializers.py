@@ -37,8 +37,6 @@ class RegisterSerializer(serializers.Serializer):
     def validate(self, data):
         if data['password'] != data['cpassword']:
             raise serializers.ValidationError("Passwords do not match.")
-        if UserMaster.objects.filter(email=data['email']).exists():
-            raise serializers.ValidationError("User already exists.")
         return data
 
 
