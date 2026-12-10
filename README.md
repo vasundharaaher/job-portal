@@ -142,8 +142,9 @@ python -c "from django.core.management.utils import get_random_secret_key; print
 
 Keep `FIREBASE_SERVICE_ACCOUNT_JSON` private. Do not commit the service-account
 key or place it in frontend environment variables. Firebase sends signup
-verification links; Django email settings are only needed for optional admin
-notifications such as company approvals and contact replies.
+verification links. Company approvals and contact replies are saved in Django
+admin, but no notification emails are sent while the app has no configured
+email provider.
 Create a Django admin account after deployment using the Render Shell:
 
 ```bash
@@ -203,9 +204,8 @@ protections may change. See [Firebase Authentication limits](https://firebase.go
    verified status before allowing login.
 
 This flow uses a **verification link, not a six-digit OTP**. Existing Django
-accounts and Django JWT sessions remain supported. Optional Django email
-notifications (such as company approvals) still need a configured email
-provider; this is separate from signup verification.
+accounts and Django JWT sessions remain supported. Firebase handles signup
+verification only; no custom company-approval or admin-reply emails are sent.
 
 ## Django Admin Workflows
 
@@ -213,10 +213,8 @@ In Django admin, select companies from the **Companies** list and choose
 **Approve selected company profiles** to approve their profiles. This is
 separate from Firebase email-link verification. Company accounts can post jobs only
 after their profile is approved; changing profile details returns it to
-pending approval. The approval notification is sent using the configured
-optional Django email settings. Open a contact message to compose a reply, then choose
-**Save and send reply**. The reply and send time are saved with the message.
-Email settings must be configured as described above for emails to be delivered.
+pending approval. No approval email is sent. Open a contact message to write
+and save an admin reply; saving the reply does not email the user.
 
 ---
 

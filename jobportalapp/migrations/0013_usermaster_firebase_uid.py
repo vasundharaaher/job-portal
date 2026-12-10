@@ -10,9 +10,34 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.AddField(
-            model_name='usermaster',
-            name='firebase_uid',
-            field=models.CharField(blank=True, max_length=128, null=True, unique=True),
+        migrations.SeparateDatabaseAndState(
+            database_operations=[
+                migrations.RunSQL(
+                    sql=[
+                        'ALTER TABLE `jobportalapp_usermaster` '
+                        'ADD COLUMN `firebase_uid` varchar(128) NULL',
+                        'CREATE UNIQUE INDEX `jobportalapp_usermaster_firebase_uid_uniq` '
+                        'ON `jobportalapp_usermaster` (`firebase_uid`)',
+                    ],
+                    reverse_sql=[
+                        'DROP INDEX `jobportalapp_usermaster_firebase_uid_uniq` '
+                        'ON `jobportalapp_usermaster`',
+                        'ALTER TABLE `jobportalapp_usermaster` '
+                        'DROP COLUMN `firebase_uid`',
+                    ],
+                ),
+            ],
+            state_operations=[
+                migrations.AddField(
+                    model_name='usermaster',
+                    name='firebase_uid',
+                    field=models.CharField(
+                        blank=True,
+                        max_length=128,
+                        null=True,
+                        unique=True,
+                    ),
+                ),
+            ],
         ),
     ]

@@ -31,7 +31,6 @@ from .models import (
     SavedJob, UserMaster, Candidate, Company,
     JobDetails, ApplyList, ContactMessage, Bookmark,
 )
-from .notifications import send_company_approval_email
 from .pagination import StandardResultsPagination
 from .serializers import (
     RegisterSerializer, LoginSerializer, OTPVerifySerializer,
@@ -920,42 +919,6 @@ def ContactUs(request):
 #     user = get_object_or_404(UserMaster, pk=pk)
 #     user.delete()
 #     return Response({'success': True, 'message': 'User deleted successfully.'})
-
-
-# @api_view(['PATCH'])
-# @permission_classes([IsAdminRoleUser])
-# def VerifyCompany(request, pk):
-#     """Admin: approve a company profile without changing email OTP verification."""
-#     company_user = get_object_or_404(UserMaster, pk=pk, role='Company')
-#     company = get_object_or_404(Company, user_id=company_user)
-#     company.is_approved = True
-#     company.save(update_fields=['is_approved'])
-
-#     try:
-#         email_sent = send_company_approval_email(company) == 1
-#     except (SMTPException, OSError):
-#         logger.exception(
-#             'Company profile %s was approved but its notification email failed',
-#             company.pk,
-#         )
-#         email_sent = False
-
-#     if email_sent:
-#         return Response({
-#             'success': True,
-#             'message': 'Company profile approved and notification email sent.',
-#             'email_sent': True,
-#         })
-
-#     logger.error(
-#         'Company profile %s was approved but the email backend did not confirm delivery',
-#         company.pk,
-#     )
-#     return Response({
-#         'success': True,
-#         'message': 'Company profile approved, but the notification email could not be sent.',
-#         'email_sent': False,
-#     })
 
 
 @api_view(['GET', 'PUT', 'PATCH'])
