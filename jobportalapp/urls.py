@@ -7,6 +7,7 @@ urlpatterns = [
     # ── Auth ──────────────────────────────────────────────────────────────────
     path('api/auth/register/',         views.RegisterUser,            name='api-register'),
     path('api/auth/otp-verify/',       views.OtpVerify,               name='api-otp-verify'),
+    path('api/auth/firebase/verify-email/', views.FirebaseVerifyEmail, name='api-firebase-verify-email'),
     path('api/auth/login/',            views.LoginUser,               name='api-login'),
     path('api/auth/token/refresh/',    TokenRefreshView.as_view(),    name='api-token-refresh'),
 

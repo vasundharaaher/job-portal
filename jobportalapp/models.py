@@ -5,6 +5,7 @@ class UserMaster(models.Model):
     email       = models.EmailField(max_length=50)
     password    = models.CharField(max_length=128)
     otp         = models.IntegerField()
+    firebase_uid = models.CharField(max_length=128, unique=True, null=True, blank=True)
     role        = models.CharField(max_length=50)
     is_active   = models.BooleanField(default=True)
     is_verified = models.BooleanField(default=False)

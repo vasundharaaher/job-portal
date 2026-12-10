@@ -105,6 +105,8 @@ DEFAULT_FROM_EMAIL = os.getenv(
     EMAIL_HOST_USER or "webmaster@localhost",
 )
 EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT", "10"))
+FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "")
+FIREBASE_SERVICE_ACCOUNT_JSON = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON", "")
 
 
 # ─── Database ─────────────────────────────────────────────────────────────────
