@@ -504,7 +504,21 @@ class JobPortalAPITests(TestCase):
         }
         res = self.client.post('/api/company/jobs/post/', job_data, format='json')
         self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertNotIn('logo', res.data['job'])
         self.assertEqual(JobDetails.objects.filter(jobname='DevOps Engineer').count(), 1)
+
+    def test_company_job_post_rejects_multipart_uploads(self):
+        from .authentication import get_tokens_for_user
+        tokens = get_tokens_for_user(self.company_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
+
+        response = self.client.post(
+            '/api/company/jobs/post/',
+            {'jobname': 'Uploaded Job'},
+            format='multipart',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_415_UNSUPPORTED_MEDIA_TYPE)
 
     def test_company_cannot_post_job_until_profile_is_approved(self):
         from .authentication import get_tokens_for_user
