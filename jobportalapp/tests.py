@@ -621,6 +621,24 @@ class JobPortalAPITests(TestCase):
         )
         self.assertEqual(apply_response.status_code, status.HTTP_404_NOT_FOUND)
 
+    def test_public_job_detail_includes_company_logo_when_available(self):
+        with tempfile.TemporaryDirectory() as media_root:
+            with self.settings(MEDIA_ROOT=media_root):
+                self.company.logo_pic.save(
+                    'company-logo.png',
+                    SimpleUploadedFile(
+                        'company-logo.png',
+                        b'company logo',
+                        content_type='image/png',
+                    ),
+                    save=True,
+                )
+
+                response = self.client.get(f'/api/jobs/{self.job.id}/')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn('company-logo.png', response.data['job']['company_logo'])
+
     def test_company_can_update_application_status_without_email_notification(self):
         from .authentication import get_tokens_for_user
         application = ApplyList.objects.create(

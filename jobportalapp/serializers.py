@@ -77,13 +77,20 @@ class CompanySerializer(serializers.ModelSerializer):
 
 
 class JobDetailsSerializer(serializers.ModelSerializer):
+    company_logo = serializers.ImageField(
+        source='company_id.logo_pic',
+        read_only=True,
+        allow_null=True,
+    )
+
     class Meta:
         model = JobDetails
         fields = [
-            'id', 'company_id', 'jobname', 'companyname', 'companyaddress',
-            'jobdescription', 'qualification', 'responsibilties', 'location',
-            'companywebsite', 'companyemail', 'companycontact', 'salarypackage',
-            'experience', 'job_type', 'jobcategory', 'is_open',
+            'id', 'company_id', 'company_logo', 'jobname', 'companyname',
+            'companyaddress', 'jobdescription', 'qualification',
+            'responsibilties', 'location', 'companywebsite', 'companyemail',
+            'companycontact', 'salarypackage', 'experience', 'job_type',
+            'jobcategory', 'is_open',
         ]
         read_only_fields = ['company_id', 'is_open']
 
