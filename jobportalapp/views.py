@@ -577,7 +577,7 @@ def UpdateCompanyProfile(request):
 
 @api_view(['POST'])
 @permission_classes([IsCompanyUser])
-@parser_classes([MultiPartParser, FormParser, JSONParser])
+@parser_classes([JSONParser])
 def PostJob(request):
     """Company posts a new job. Identity is securely derived from JWT."""
     company = get_object_or_404(Company, user_id=request.user)

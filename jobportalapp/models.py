@@ -90,7 +90,6 @@ class JobDetails(models.Model):
     experience      = models.IntegerField()
     job_type        = models.CharField(max_length=150)
     jobcategory     = models.CharField(max_length=150, default="")
-    logo            = models.ImageField(upload_to="app/img/job", blank=True, null=True)
     is_open         = models.BooleanField(default=True)
 
 class ApplyList(models.Model):

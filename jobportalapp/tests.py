@@ -504,7 +504,21 @@ class JobPortalAPITests(TestCase):
         }
         res = self.client.post('/api/company/jobs/post/', job_data, format='json')
         self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertNotIn('logo', res.data['job'])
         self.assertEqual(JobDetails.objects.filter(jobname='DevOps Engineer').count(), 1)
+
+    def test_company_job_post_rejects_multipart_uploads(self):
+        from .authentication import get_tokens_for_user
+        tokens = get_tokens_for_user(self.company_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
+
+        response = self.client.post(
+            '/api/company/jobs/post/',
+            {'jobname': 'Uploaded Job'},
+            format='multipart',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_415_UNSUPPORTED_MEDIA_TYPE)
 
     def test_company_cannot_post_job_until_profile_is_approved(self):
         from .authentication import get_tokens_for_user
@@ -606,6 +620,24 @@ class JobPortalAPITests(TestCase):
             format='multipart',
         )
         self.assertEqual(apply_response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_public_job_detail_includes_company_logo_when_available(self):
+        with tempfile.TemporaryDirectory() as media_root:
+            with self.settings(MEDIA_ROOT=media_root):
+                self.company.logo_pic.save(
+                    'company-logo.png',
+                    SimpleUploadedFile(
+                        'company-logo.png',
+                        b'company logo',
+                        content_type='image/png',
+                    ),
+                    save=True,
+                )
+
+                response = self.client.get(f'/api/jobs/{self.job.id}/')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn('company-logo.png', response.data['job']['company_logo'])
 
     def test_company_can_update_application_status_without_email_notification(self):
         from .authentication import get_tokens_for_user
